@@ -3,38 +3,46 @@ name: Build MINI GTA 3D APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches:
+      - main
+    paths:
+      - 'gta-1.7-horizontal-zebra.html'
+      - '.github/workflows/main.yml'
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download project
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Prepare Android project
+      - name: Install Android SDK
         run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android project
+        run: |
+          test -f gta-1.7-horizontal-zebra.html
           mkdir -p app/src/main/assets
-          mkdir -p app/src/main/java/com/minigta/game
-          mkdir -p app/src/main/res/drawable-nodpi
+          mkdir -p app/src/main/java/com/minigta3d/game
 
-          HTML=$(find . -maxdepth 1 -iname "*.html" | head -n 1)
-          test -n "$HTML"
-          cp "$HTML" app/src/main/assets/index.html
-
-          if [ -f icon.png ]; then
-            cp icon.png app/src/main/res/drawable-nodpi/icon.png
-          fi
+          cp gta-1.7-horizontal-zebra.html app/src/main/assets/index.html
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -51,8 +59,8 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "MiniGTA"
-          include(":app")
+          rootProject.name = "MiniGTA3D"
+          include ':app'
           EOF
 
           cat > build.gradle <<'EOF'
@@ -67,11 +75,11 @@ jobs:
           }
 
           android {
-              namespace 'com.minigta.game'
+              namespace 'com.minigta3d.game'
               compileSdk 35
 
               defaultConfig {
-                  applicationId 'com.minigta.game'
+                  applicationId 'com.minigta3d.game'
                   minSdk 23
                   targetSdk 28
                   versionCode 17
@@ -82,11 +90,11 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
               <application
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:label="MINI GTA 3D"
-                  android:usesCleartextTraffic="true"
-                  android:icon="@drawable/icon">
+                  android:hardwareAccelerated="true">
                   <activity
                       android:name=".MainActivity"
                       android:screenOrientation="landscape"
@@ -100,37 +108,52 @@ jobs:
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/minigta/game/MainActivity.java <<'EOF'
-          package com.minigta.game;
+          cat > app/src/main/java/com/minigta3d/game/MainActivity.java <<'EOF'
+          package com.minigta3d.game;
 
           import android.app.Activity;
           import android.os.Bundle;
-          import android.webkit.WebView;
           import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
 
           public class MainActivity extends Activity {
+              private WebView webView;
+
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  WebView web = new WebView(this);
-                  WebSettings settings = web.getSettings();
+                  webView = new WebView(this);
+                  WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
-                  web.setWebContentsDebuggingEnabled(false);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
 
-                  setContentView(web);
-                  web.loadUrl("file:///android_asset/index.html");
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
+
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
               }
           }
           EOF
 
       - name: Build APK
-        run: |
-          gradle --no-daemon assembleDebug
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MINI-GTA-3D-1.7-APK
+          name: MINI-GTA-3D-APK
           path: app/build/outputs/apk/debug/app-debug.apk
