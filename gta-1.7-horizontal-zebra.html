@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Mini GTA 3D 1.8</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#8cc9e8;font-family:system-ui,Arial;color:#fff;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{display:block;width:100vw;height:100vh;touch-action:none}
+#hud{position:fixed;top:10px;left:10px;padding:9px 12px;background:#10202bd9;border:1px solid #ffffff40;border-radius:12px;font-size:13px;pointer-events:none}
+#hud b{font-size:16px}#help{opacity:.85;font-size:11px}
+#message{position:fixed;top:12px;right:12px;background:#10202bd9;border:1px solid #ffffff40;border-radius:12px;padding:9px 11px;font-size:12px;text-align:right;pointer-events:none}
+#pad{position:fixed;bottom:18px;left:15px;display:grid;grid-template-columns:54px 54px 54px;grid-template-rows:54px 54px;gap:6px}
+.control{background:#152634cc;border:1px solid #ffffff75;color:#fff;border-radius:15px;font-size:23px;font-weight:800;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#left{grid-column:1;grid-row:2}#right{grid-column:3;grid-row:2}
+#gas{grid-column:2;grid-row:1;background:#236b4ddd}#reverse{grid-column:2;grid-row:2;background:#8a493ddd}
+#extra{position:fixed;bottom:26px;right:15px;display:flex;flex-direction:column;gap:8px}
+#extra button{background:#152634dd;border:1px solid #ffffff75;color:white;border-radius:14px;padding:13px 12px;font-weight:800;touch-action:none}
+@media(hover:hover) and (pointer:fine){#pad,#extra{opacity:.55}}
+</style></head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><b>MINI GTA 3D 1.7</b><div id="stats">Скорость: 0 км/ч</div><div id="trafficStats">Машин вокруг: 0 · Пешеходов: 0</div><div id="help">Кнопки / WASD · веди пальцем по экрану — камера</div></div>
+<div id="message">УЛУЧШЕННАЯ ВЕРСИЯ 1.7<br>Улучшенные NPC · зебры 🚶</div>
+<div id="pad">
+<button class="control" id="gas">▲</button><button class="control" id="left">◀</button><button class="control" id="reverse">▼</button><button class="control" id="right">▶</button>
+</div>
+<div id="extra"><button id="brake">ТОРМОЗ</button><button id="horn">СИГНАЛ</button></div>
+<script>
+(()=>{
+const canvas=document.getElementById('c'),gl=canvas.getContext('webgl',{antialias:true,alpha:false});
+if(!gl){document.getElementById('message').textContent='WebGL не поддерживается этим браузером';return;}
+let W=innerWidth,H=innerHeight;
+function resize(){W=innerWidth;H=innerHeight;canvas.width=Math.max(1,Math.floor(W*devicePixelRatio));canvas.height=Math.max(1,Math.floor(H*devicePixelRatio));gl.viewport(0,0,canvas.width,canvas.height)}
+addEventListener('resize',resize);resize();
+const vs=`attribute vec3 p;attribute vec3 col;uniform mat4 vp;varying vec3 v;void main(){gl_Position=vp*vec4(p,1.0);v=col;}`;
+const fs=`precision mediump float;varying vec3 v;void main(){gl_FragColor=vec4(v,1.0);}`;
+function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);return s}
+const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);gl.useProgram(prog);
+const lp=gl.getAttribLocation(prog,'p'),lc=gl.getAttribLocation(prog,'col'),uv=gl.getUniformLocation(prog,'vp');
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.enableVertexAttribArray(lp);gl.enableVertexAttribArray(lc);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(lc,3,gl.FLOAT,false,24,12);
+const verts=[];
+function tri(a,b,c,color){for(const q of [a,b,c])verts.push(q[0],q[1],q[2],color[0],color[1],color[2])}
+function quad(a,b,c,d,color){tri(a,b,c,color);tri(a,c,d,color)}
+function box(x,y,z,w,h,d,color){
+ let x0=x-w/2,x1=x+w/2,y0=y-h/2,y1=y+h/2,z0=z-d/2,z1=z+d/2;
+ quad([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1],color);
+ quad([x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0],color);
+ quad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],color.map(v=>v*.82));
+ quad([x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],color.map(v=>v*.9));
+ quad([x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[x0,y1,z0],color.map(v=>Math.min(1,v*1.15)));
+ quad([x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1],color.map(v=>v*.65));
+}
+function ground(x,z,w,d,color,y=0){quad([x,y,z],[x+w,y,z],[x+w,y,z+d],[x,y,z+d],color)}
+// World geometry: green blocks, asphalt grid, sidewalks, low-poly buildings.
+const SIZE=7,STEP=34,ROAD=10;
+const solidBuildings=[],solidTrees=[];
+ground(-130,-130,260,260,[.24,.48,.25],-.12);
+for(let i=-3;i<=3;i++){
+ let p=i*STEP;
+ ground(p-ROAD/2,-130,ROAD,260,[.20,.21,.23],-.04);
+ ground(-130,p-ROAD/2,260,ROAD,[.20,.21,.23],-.04);
+ // road markings
+ for(let q=-125;q<130;q+=12){
+  ground(p-.12,q, .24,5,[.88,.81,.55],.015);ground(q,p-.12,5,.24,[.88,.81,.55],.015);
+ }
+}
+// Continuous sidewalks alongside every road. NPCs stay on these lanes.
+for(let i=-3;i<=3;i++){
+ const p=i*STEP;
+ ground(p-11.2,-130,6.0,260,[.58,.58,.54],.012);
+ ground(p+5.2,-130,6.0,260,[.58,.58,.54],.012);
+ ground(-130,p-11.2,260,6.0,[.58,.58,.54],.012);
+ ground(-130,p+5.2,260,6.0,[.58,.58,.54],.012);
+}
+const palette=[[.72,.48,.32],[.47,.58,.66],[.73,.68,.51],[.43,.62,.48],[.66,.43,.43],[.61,.58,.72]];
+for(let gx=-3;gx<3;gx++)for(let gz=-3;gz<3;gz++){
+ let cx=gx*STEP+STEP/2,cz=gz*STEP+STEP/2;
+ // sidewalk lot
+ ground(cx-12,cz-12,24,24,[.56,.56,.51],-.015);
+ // building, with flat contrasting roof
+ if((gx*7+gz*3)%5!==0){
+  let w=12+((gx+gz+10)%3)*2,d=12+((gx*2-gz+12)%3)*2,h=7+((gx-gz+12)%4)*2;
+  let color=palette[Math.abs(gx*11+gz*7)%palette.length];
+  box(cx, h/2,cz,w,h,d,color);
+  solidBuildings.push({x:cx,z:cz,hw:w/2+.65,hz:d/2+.65});
+  box(cx,h+.35,cz,w*.78,.7,d*.78,[.34,.37,.4]);
+  // Facade details: framed windows on all four sides.
+  const wallZ=cz+d/2, backZ=cz-d/2, wallX=cx+w/2, leftX=cx-w/2;
+  const rows=Math.max(1,Math.floor((h-2.2)/2.35));
+  const cols=Math.max(2,Math.floor(w/2.25));
+  for(let row=0;row<rows;row++){
+   const wy=1.65+row*2.25;
+   for(let col=0;col<cols;col++){
+    const wx=cx+(col-(cols-1)/2)*(w/(cols+0.2));
+    // Front and rear windows: trim, blue glass, and a narrow sill.
+    for(const side of [-1,1]){
+     const wz=side===1?wallZ+.045:backZ-.045;
+     box(wx,wy,wz,1.18,1.42,.10,[.88,.78,.58]);
+     box(wx,wy,wz+(side===1?.065:-.065),.91,1.13,.045,[.20,.48,.61]);
+     box(wx,wy-.69,wz+(side===1?.09:-.09),1.22,.12,.16,[.78,.75,.66]);
+     // slim vertical divider in each window
+     box(wx,wy,wz+(side===1?.095:-.095),.055,1.12,.035,[.72,.78,.78]);
+    }
+   }
+  }
+  const sideRows=Math.max(1,Math.floor((h-2.2)/2.35));
+  const sideCols=Math.max(2,Math.floor(d/2.25));
+  for(let row=0;row<sideRows;row++){
+   const wy=1.65+row*2.25;
+   for(let col=0;col<sideCols;col++){
+    const wz=cz+(col-(sideCols-1)/2)*(d/(sideCols+0.2));
+    for(const side of [-1,1]){
+     const wx=side===1?wallX+.045:leftX-.045;
+     box(wx,wy,wz,.10,1.42,1.18,[.88,.78,.58]);
+     box(wx+(side===1?.065:-.065),wy,wz,.045,1.13,.91,[.20,.48,.61]);
+     box(wx+(side===1?.09:-.09),wy-.69,wz,.16,.12,1.22,[.78,.75,.66]);
+     box(wx+(side===1?.095:-.095),wy,wz,.035,1.12,.055,[.72,.78,.78]);
+    }
+   }
+  }
+  // Main entrance: raised stone frame, wooden door, handle and small canopy.
+  const doorZ=wallZ+.075;
+  box(cx,.98,doorZ,1.65,2.08,.16,[.91,.83,.66]);
+  box(cx,.96,doorZ+.105,1.30,1.82,.08,[.30,.19,.13]);
+  box(cx-.43,1.0,doorZ+.155,.035,1.55,.025,[.64,.48,.29]);
+  box(cx+.43,1.0,doorZ+.155,.035,1.55,.025,[.64,.48,.29]);
+  box(cx+.43,.95,doorZ+.22,.07,.12,.07,[.93,.77,.35]);
+  box(cx,2.18,doorZ+.12,2.05,.20,.58,[.30,.32,.34]);
+  // Small sign above the entrance and decorative facade bands.
+  box(cx,2.52,doorZ+.08,1.25,.24,.08,[.90,.72,.34]);
+  box(cx,h*.72,wallZ+.025,w*.88,.10,.08,[.88,.78,.59]);
+  // little roof units
+  box(cx-2,h+1,cz,2,1,2,[.75,.75,.7]);
+ }else{
+  ground(cx-10,cz-10,20,20,[.19,.48,.25],.025);
+  for(let t=0;t<5;t++){
+   let tx=cx-7+(t%3)*7,tz=cz-6+Math.floor(t/3)*10;
+   solidTrees.push({x:tx,z:tz,r:1.75});
+   box(tx,1,tz,1.2,2,1.2,[.35,.23,.12]);
+   // faceted canopy as stacked boxes
+   box(tx,2.5,tz,4,2.2,4,[.13,.39,.18]);
+   box(tx,3.5,tz,2.8,1.4,2.8,[.2,.49,.22]);
+  }
+ }
+}
+
+// Proper zebra crossings around the perimeter of each intersection.
+// Each zebra has parallel bars perpendicular to the pedestrian's crossing direction.
+for(let ix=-3;ix<=3;ix++)for(let iz=-3;iz<=3;iz++){
+ const cx=ix*STEP,cz=iz*STEP;
+ for(const side of [-1,1]){
+  const z0=cz+side*7.55;
+  for(let k=-2;k<=2;k++)ground(cx-5.0,z0+k*.92-.25,10.0,.50,[.97,.97,.94],.045);
+  const x0=cx+side*7.55;
+  // Horizontal zebra bars: rotate the formerly vertical set by 90 degrees.
+  for(let k=-2;k<=2;k++)ground(x0-5.0,cz+k*.92-.25,10.0,.50,[.97,.97,.94],.045);
+ }
+}
+let base=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,base);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
+let count=verts.length/6;
+const car={x:0,z:0,a:0,v:0};
+const traffic=[];
+const carColors=[[.12,.38,.82],[.88,.72,.12],[.12,.58,.30],[.78,.78,.80],[.10,.12,.15],[.55,.18,.68],[.88,.35,.08]];
+function roadSpawn(){
+ // Spawn on one of the seven streets, inside a proper traffic lane.
+ const axis=Math.random()<.5?'z':'x';
+ const roadIndex=Math.floor(Math.random()*7)-3;
+ const dir=Math.random()<.5?-1:1;
+ const lane=dir>0?-2.15:2.15;
+ const cross=roadIndex*STEP+lane;
+ const along=Math.random()*190-95;
+ return axis==='z'?{x:cross,z:along,axis,dir,roadIndex,lane}:{x:along,z:cross,axis,dir,roadIndex,lane};
+}
+for(let i=0;i<15;i++){
+ let q=roadSpawn();if(Math.hypot(q.x,q.z)<18){if(q.axis==='z')q.z+=45;else q.x+=45;}
+ traffic.push({...q,a:q.axis==='z'?(q.dir>0?0:Math.PI):(q.dir>0?Math.PI/2:-Math.PI/2),v:.035+Math.random()*.025,desired:.045+Math.random()*.025,color:i%7===0?[.08,.16,.34]:i%3===0?[.92,.68,.08]:carColors[i%carColors.length],kind:i%5===0?'грузовик':i%4===0?'внедорожник':i%3===0?'такси':i%7===0?'полиция':'автомобиль',scale:i%5===0?1.17:i%4===0?1.08:1,parked:i>=11,turn:0,hit:0,offroad:false,avoid:0});
+}
+function addCarGeometry(){
+ const arr=[];
+ function b(x,y,z,w,h,d,c){ // local cube into separate temporary triangles
+  let old=verts.length;box(x,y,z,w,h,d,c);arr.push(...verts.slice(old));verts.length=old;
+ }
+ // car geometry drawn dynamically below via CPU transformed boxes
+ return arr;
+}
+const carParts=[
+ // Main sculpted body, hood and rear deck
+ {x:0,y:.72,z:0,w:2.35,h:.62,d:4.35,c:[.78,.10,.07]},
+ {x:0,y:.98,z:1.22,w:2.22,h:.22,d:1.35,c:[.91,.19,.12]},
+ {x:0,y:.98,z:-1.48,w:2.18,h:.22,d:.95,c:[.72,.09,.07]},
+ // Cabin, roof and glass
+ {x:0,y:1.30,z:-.22,w:1.78,h:.62,d:2.18,c:[.12,.19,.23]},
+ {x:0,y:1.66,z:-.25,w:1.62,h:.13,d:1.88,c:[.83,.13,.10]},
+ {x:0,y:1.34,z:.82,w:1.55,h:.43,d:.08,c:[.35,.72,.82]},
+ {x:0,y:1.34,z:-1.28,w:1.55,h:.43,d:.08,c:[.31,.64,.75]},
+ // Side windows
+ {x:-.91,y:1.36,z:-.22,w:.07,h:.38,d:1.45,c:[.28,.61,.72]},
+ {x:.91,y:1.36,z:-.22,w:.07,h:.38,d:1.45,c:[.28,.61,.72]},
+ // Front and rear bumpers
+ {x:0,y:.57,z:2.20,w:2.30,h:.20,d:.16,c:[.23,.25,.27]},
+ {x:0,y:.57,z:-2.20,w:2.30,h:.20,d:.16,c:[.23,.25,.27]},
+ // Headlights and tail lamps
+ {x:-.78,y:.82,z:2.20,w:.48,h:.18,d:.08,c:[1,.91,.62]},
+ {x:.78,y:.82,z:2.20,w:.48,h:.18,d:.08,c:[1,.91,.62]},
+ {x:-.78,y:.82,z:-2.20,w:.42,h:.17,d:.08,c:[.95,.12,.08]},
+ {x:.78,y:.82,z:-2.20,w:.42,h:.17,d:.08,c:[.95,.12,.08]},
+ // Dark grille and license plates
+ {x:0,y:.72,z:2.24,w:.72,h:.17,d:.035,c:[.12,.14,.15]},
+ {x:0,y:.67,z:-2.24,w:.62,h:.13,d:.035,c:[.83,.82,.68]}
+];
+function makeMatrix(eye,center,up){
+ let z=norm(sub(eye,center)),x=norm(cross(up,z)),y=cross(z,x);
+ return [x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+}
+function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]]}function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}function cross(a,b){return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}function norm(a){let l=Math.hypot(...a)||1;return a.map(v=>v/l)}
+function perspective(f,asp,n,far){let t=1/Math.tan(f/2),nf=1/(n-far);return [t/asp,0,0,0,0,t,0,0,0,0,(far+n)*nf,-1,0,0,2*far*n*nf,0]}
+function mul(a,b){let o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
+// Build the car mesh once; reuse its buffers every frame to reduce mobile lag.
+const carLocal=[];
+for(const part of carParts){
+ const old=verts.length;
+ box(part.x,part.y,part.z,part.w,part.h,part.d,part.c);
+ carLocal.push(...verts.slice(old));
+ verts.length=old;
+}
+// Low-poly rubber tyres and metallic hubs, built once for smooth mobile rendering.
+function addWheelCylinder(cx,cy,cz,radius,width,color,segments=12){
+ const old=verts.length, x0=cx-width/2, x1=cx+width/2;
+ for(let i=0;i<segments;i++){
+  const a=i*Math.PI*2/segments,b=(i+1)*Math.PI*2/segments;
+  const p0=[x0,cy+Math.cos(a)*radius,cz+Math.sin(a)*radius];
+  const p1=[x0,cy+Math.cos(b)*radius,cz+Math.sin(b)*radius];
+  const p2=[x1,cy+Math.cos(b)*radius,cz+Math.sin(b)*radius];
+  const p3=[x1,cy+Math.cos(a)*radius,cz+Math.sin(a)*radius];
+  tri(p0,p1,p2,color);tri(p0,p2,p3,color);
+  tri([x0,cy,cz],p1,p0,color.map(v=>v*.78));
+  tri([x1,cy,cz],p3,p2,color.map(v=>v*.88));
+ }
+ carLocal.push(...verts.slice(old));verts.length=old;
+}
+for(const side of [-1,1])for(const z of [-1.35,1.35]){
+ addWheelCylinder(side*1.12,.52,z,.49,.30,[.055,.06,.065],12);
+ addWheelCylinder(side*1.285,.52,z,.245,.035,[.63,.66,.68],12);
+ addWheelCylinder(side*1.307,.52,z,.105,.04,[.22,.24,.26],10);
+}
+const carWorld=new Float32Array(carLocal.length);
+const carBuf=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,carBuf);
+gl.bufferData(gl.ARRAY_BUFFER,carWorld.byteLength,gl.DYNAMIC_DRAW);
+function drawCar(){
+ const c=Math.cos(car.a),sn=Math.sin(car.a);
+ for(let i=0;i<carLocal.length;i+=6){
+  const x=carLocal[i],y=carLocal[i+1],z=carLocal[i+2];
+  carWorld[i]=car.x+x*c+z*sn;
+  carWorld[i+1]=y;
+  carWorld[i+2]=car.z-x*sn+z*c;
+  carWorld[i+3]=carLocal[i+3];
+  carWorld[i+4]=carLocal[i+4];
+  carWorld[i+5]=carLocal[i+5];
+ }
+ gl.bindBuffer(gl.ARRAY_BUFFER,carBuf);
+ gl.bufferSubData(gl.ARRAY_BUFFER,0,carWorld);
+ gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);
+ gl.vertexAttribPointer(lc,3,gl.FLOAT,false,24,12);
+ gl.drawArrays(gl.TRIANGLES,0,carWorld.length/6);
+}
+function drawTrafficVehicle(v){
+ const c=Math.cos(v.a),sn=Math.sin(v.a),sc=v.scale||1;
+ const arr=new Float32Array(carLocal.length);
+ for(let i=0;i<carLocal.length;i+=6){
+  let sx=sc*(v.kind==='грузовик'?1.12:1),sy=sc*(v.kind==='внедорожник'?1.22:v.kind==='грузовик'?1.12:1),sz=sc*(v.kind==='грузовик'?1.22:1);
+  let x=carLocal[i]*sx,z=carLocal[i+2]*sz,y=carLocal[i+1]*sy;
+  arr[i]=v.x+x*c+z*sn;arr[i+1]=y;arr[i+2]=v.z-x*sn+z*c;
+  let r=carLocal[i+3],g=carLocal[i+4],b=carLocal[i+5];
+  if(r>.62&&g<.30&&b<.22){arr[i+3]=v.color[0];arr[i+4]=v.color[1];arr[i+5]=v.color[2];}
+  else {arr[i+3]=r;arr[i+4]=g;arr[i+5]=b;}
+ }
+ gl.bindBuffer(gl.ARRAY_BUFFER,trafficBuf);gl.bufferData(gl.ARRAY_BUFFER,arr,gl.DYNAMIC_DRAW);
+ gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(lc,3,gl.FLOAT,false,24,12);
+ gl.drawArrays(gl.TRIANGLES,0,arr.length/6);
+}
+const trafficBuf=gl.createBuffer();
+// MINI GTA 3D 1.7: more detailed people and crosswalk-aware pedestrian routes.
+const pedestrians=[];
+for(let i=0;i<24;i++){
+ const axis=i%2===0?'z':'x';
+ const roadIndex=(i%7)-3;
+ const side=i%4<2?-1:1;
+ let along=-100+(i*19.7)%200;
+ const dir=i%3===0?-1:1;
+ const cross=roadIndex*STEP+side*8.2;
+ pedestrians.push({x:axis==='z'?cross:along,z:axis==='z'?along:cross,
+   axis,dir,side,roadIndex,speed:.027+(i%4)*.003,crossing:false,crossTarget:0,
+   crossAxis:null,lastCross:999,walkPhase:i*.7,turnCooldown:0});
+}
+const pedestrianModels=[];
+const clothes=[[.12,.34,.78],[.72,.16,.12],[.12,.52,.30],[.68,.42,.12],[.42,.20,.62],[.12,.48,.55],[.72,.28,.40],[.30,.32,.35]];
+for(let n=0;n<pedestrians.length;n++){
+ const parts=[],cloth=clothes[n%clothes.length];
+ const skin=n%3===0?[.68,.43,.29]:n%3===1?[.88,.67,.49]:[.76,.54,.39];
+ const hair=n%2===0?[.12,.09,.07]:[.28,.18,.10];
+ function part(x,y,z,w,h,d,color,limb=""){
+  const old=verts.length;box(x,y,z,w,h,d,color);
+  parts.push({data:new Float32Array(verts.slice(old)),limb,
+   pivotX:limb==="leftArm"?-.34:limb==="rightArm"?.34:limb==="leftLeg"?-.14:limb==="rightLeg"?.14:0,
+   pivotY:limb.includes("Arm")?1.34:limb.includes("Leg")?.61:0,pivotZ:0});
+  verts.length=old;
+ }
+ part(0,1.43,0,.18,.20,.19,skin);
+ part(0,1.02,0,.52,.70,.30,cloth);
+ part(0,.66,0,.48,.10,.31,[.16,.16,.18]);
+ part(0,1.78,0,.36,.42,.34,skin);
+ part(0,1.99,-.015,.38,.16,.36,hair);
+ part(0,1.78,.176,.19,.075,.025,[.20,.14,.12]);
+ part(-.34,1.06,0,.15,.62,.18,cloth,"leftArm");
+ part(-.34,.72,.015,.14,.13,.15,skin,"leftArm");
+ part(.34,1.06,0,.15,.62,.18,cloth,"rightArm");
+ part(.34,.72,.015,.14,.13,.15,skin,"rightArm");
+ part(-.14,.34,0,.18,.58,.21,[.12,.14,.19],"leftLeg");
+ part(-.14,.055,.055,.20,.11,.34,[.08,.08,.09],"leftLeg");
+ part(.14,.34,0,.18,.58,.21,[.12,.14,.19],"rightLeg");
+ part(.14,.055,.055,.20,.11,.34,[.08,.08,.09],"rightLeg");
+ pedestrianModels.push(parts);
+}
+const pedestrianBuf=gl.createBuffer();
+const totalPedVertices=pedestrianModels.reduce((sum,parts)=>sum+parts.reduce((s,p)=>s+p.data.length,0),0);
+const pedestrianWorld=new Float32Array(totalPedVertices);
+function updatePedestrians(){
+ for(let i=0;i<pedestrians.length;i++){
+  const p=pedestrians[i];
+  p.walkPhase=(p.walkPhase||0)+p.speed*5.2;
+
+  // Cross the street only inside a marked zebra crossing.
+  if(p.crossing){
+   const current=p.crossAxis==='x'?p.x:p.z;
+   const delta=p.crossTarget-current;
+   const step=Math.sign(delta)*Math.min(Math.abs(delta),p.speed);
+   if(p.crossAxis==='x')p.x+=step;else p.z+=step;
+   if(Math.abs(delta)<=p.speed+.001){
+    if(p.crossAxis==='x')p.x=p.crossTarget;else p.z=p.crossTarget;
+    p.crossing=false;p.side*=-1;p.crossAxis=null;
+   }
+   continue;
+  }
+
+  // Follow the sidewalk lane parallel to the road.
+  const along=p.axis==='z'?p.z:p.x;
+  let blocked=false;
+  for(let j=0;j<pedestrians.length;j++){
+   if(i===j)continue;
+   const q=pedestrians[j];
+   if(q.crossing || q.axis!==p.axis || q.roadIndex!==p.roadIndex || q.side!==p.side)continue;
+   const qAlong=q.axis==='z'?q.z:q.x;
+   const ahead=(qAlong-along)*p.dir;
+   if(ahead>0 && ahead<2.1){blocked=true;break;}
+  }
+  if(!blocked){
+   if(p.axis==='z')p.z+=p.dir*p.speed;else p.x+=p.dir*p.speed;
+  }
+
+  const now=p.axis==='z'?p.z:p.x;
+  // At the marked crossing on the approach side, cross the road to the opposite sidewalk.
+  const junction=Math.round((now-p.dir*7.55)/STEP);
+  const crossingLine=junction*STEP+p.dir*7.55;
+  if(junction>=-3&&junction<=3 && p.lastCross!==junction &&
+     Math.abs(now-crossingLine)<.22 && !blocked){
+   p.lastCross=junction;
+   p.crossing=true;
+   p.crossAxis=p.axis==='z'?'x':'z';
+   p.crossTarget=p.roadIndex*STEP-p.side*8.2;
+  }
+
+  // Stay inside the city limits and turn around on the sidewalk, never on the road.
+  const current=p.axis==='z'?p.z:p.x;
+  if(current>112){p.dir=-1;if(p.axis==='z')p.z=112;else p.x=112;p.lastCross=999;}
+  if(current< -112){p.dir=1;if(p.axis==='z')p.z=-112;else p.x=-112;p.lastCross=999;}
+  // Keep the pedestrian's lateral coordinate locked to the sidewalk.
+  const lane=p.roadIndex*STEP+p.side*8.2;
+  if(p.axis==='z')p.x=lane;else p.z=lane;
+ }
+}
+function drawPedestrians(){
+ let offset=0;
+ for(let n=0;n<pedestrians.length;n++){
+  const p=pedestrians[n],parts=pedestrianModels[n];
+  const angle=p.crossing
+   ? (p.crossAxis==='x'?(p.crossTarget>p.x?Math.PI/2:-Math.PI/2):(p.crossTarget>p.z?0:Math.PI))
+   : (p.axis==='z'?(p.dir>0?0:Math.PI):(p.dir>0?Math.PI/2:-Math.PI/2));
+  const c=Math.cos(angle),sn=Math.sin(angle),swing=Math.sin(p.walkPhase||0)*.48;
+  for(const part of parts){
+   const data=part.data,limb=part.limb;
+   const limbAngle=limb==="leftArm"?-swing*.85:limb==="rightArm"?swing*.85:
+                   limb==="leftLeg"?swing:limb==="rightLeg"?-swing:0;
+   const ca=Math.cos(limbAngle),sa=Math.sin(limbAngle);
+   for(let i=0;i<data.length;i+=6){
+    let x=data[i],y=data[i+1],z=data[i+2];
+    if(limb){
+     const dy=y-part.pivotY,dz=z-(part.pivotZ||0);
+     y=part.pivotY+dy*ca-dz*sa;z=(part.pivotZ||0)+dy*sa+dz*ca;
+    }
+    pedestrianWorld[offset+i]=p.x+x*c+z*sn;
+    pedestrianWorld[offset+i+1]=y;
+    pedestrianWorld[offset+i+2]=p.z-x*sn+z*c;
+    pedestrianWorld[offset+i+3]=data[i+3];
+    pedestrianWorld[offset+i+4]=data[i+4];
+    pedestrianWorld[offset+i+5]=data[i+5];
+   }
+   offset+=data.length;
+  }
+ }
+ gl.bindBuffer(gl.ARRAY_BUFFER,pedestrianBuf);
+ gl.bufferData(gl.ARRAY_BUFFER,pedestrianWorld,gl.DYNAMIC_DRAW);
+ gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);
+ gl.vertexAttribPointer(lc,3,gl.FLOAT,false,24,12);
+ gl.drawArrays(gl.TRIANGLES,0,pedestrianWorld.length/6);
+}
+
+function circleBlocked(x,z,r){
+ for(const b of solidBuildings){const px=Math.max(b.x-b.hw,Math.min(x,b.x+b.hw)),pz=Math.max(b.z-b.hz,Math.min(z,b.z+b.hz));if((x-px)**2+(z-pz)**2<r*r)return true;}
+ for(const t of solidTrees)if((x-t.x)**2+(z-t.z)**2<(r+t.r)**2)return true;
+ return false;
+}
+function resolvePlayerWorld(){
+ const r=1.45;
+ if(circleBlocked(car.x,car.z,r)){car.x-=Math.sin(car.a)*car.v*1.8;car.z-=Math.cos(car.a)*car.v*1.8;car.v*=-.22;}
+}
+function nearestRoad(v){
+ const rx=Math.round(v.x/STEP),rz=Math.round(v.z/STEP);
+ const dx=Math.abs(v.x-rx*STEP),dz=Math.abs(v.z-rz*STEP);
+ return dx<dz?{axis:'z',index:rx,cross:rx*STEP,dist:dx}:{axis:'x',index:rz,cross:rz*STEP,dist:dz};
+}
+function trafficOnRoad(v){
+ const r=nearestRoad(v);
+ return r.dist<ROAD*.5-0.35;
+}
+function lanePoint(v){
+ return v.axis==='z'?{x:v.roadIndex*STEP+v.lane,z:v.z}:{x:v.x,z:v.roadIndex*STEP+v.lane};
+}
+function turnAtJunction(v){
+ // Only turn at real road intersections; the new lane stays on asphalt.
+ if(Math.random()<.28){
+  const nextAxis=v.axis==='z'?'x':'z';
+  const nextIndex=v.axis==='z'?Math.round(v.z/STEP):Math.round(v.x/STEP);
+  const newDir=Math.random()<.5?-1:1;
+  v.axis=nextAxis;v.roadIndex=nextIndex;v.dir=newDir;
+  v.lane=newDir>0?-2.15:2.15;
+  v.a=nextAxis==='z'?(newDir>0?0:Math.PI):(newDir>0?Math.PI/2:-Math.PI/2);
+ }
+}
+function updateTraffic(){
+ for(const v of traffic){
+  if(v.parked)continue;
+  // A car pushed off the asphalt tries to recover to the closest road.
+  if(v.offroad || !trafficOnRoad(v)){
+   v.offroad=true;
+   const r=nearestRoad(v);
+   if(r.dist<10 && !circleBlocked(v.x,v.z,1.35)){
+    if(r.axis==='z')v.x+=(r.cross+(v.dir>0?-2.15:2.15)-v.x)*.045;
+    else v.z+=(r.cross+(v.dir>0?-2.15:2.15)-v.z)*.045;
+    if(r.dist<3.1)v.offroad=false;
+   }
+  }
+  // Keep normal traffic in its lane and aligned with the road direction.
+  if(!v.offroad){
+   const target=lanePoint(v);
+   if(v.axis==='z')v.x+=(target.x-v.x)*.10;else v.z+=(target.z-v.z)*.10;
+   const targetAngle=v.axis==='z'?(v.dir>0?0:Math.PI):(v.dir>0?Math.PI/2:-Math.PI/2);
+   let ad=Math.atan2(Math.sin(targetAngle-v.a),Math.cos(targetAngle-v.a));
+   v.a+=Math.max(-.06,Math.min(.06,ad*.25));
+  }
+  // Sense traffic and the player's vehicle ahead. Brake first, then change lane if safe.
+  let blocked=false,nearest=99;
+  const fx=Math.sin(v.a),fz=Math.cos(v.a);
+  const check=[{x:car.x,z:car.z},...traffic.filter(o=>o!==v&&!o.parked).map(o=>({x:o.x,z:o.z}))];
+  for(const o of check){
+   const dx=o.x-v.x,dz=o.z-v.z,forward=dx*fx+dz*fz,side=Math.abs(dx*fz-dz*fx),d=Math.hypot(dx,dz);
+   if(forward>0&&forward<10&&side<2.5&&d<nearest){blocked=true;nearest=d;}
+  }
+  if(blocked){
+   v.v=Math.max(0,v.v-.0018);
+   if(nearest<5.5 && v.avoid<=0){
+    // Try the other lane on the same road; if unavailable, stop and wait.
+    const otherLane=-v.lane;
+    const ox=v.axis==='z'?v.roadIndex*STEP+otherLane:v.x;
+    const oz=v.axis==='x'?v.roadIndex*STEP+otherLane:v.z;
+    const safe=!circleBlocked(ox,oz,1.4)&&!check.some(o=>Math.hypot(o.x-ox,o.z-oz)<4.2);
+    if(safe){v.lane=otherLane;v.avoid=100;}
+    else {
+     // If both asphalt lanes are blocked, make a cautious temporary grass bypass.
+     const sideSign=(Math.random()<.5?-1:1);
+     v.offroad=true;v.a+=sideSign*.22;v.v=Math.max(v.v,.022);v.avoid=110;
+    }
+   }
+  }else{v.v=Math.min(v.desired,v.v+.00045);if(v.avoid>0)v.avoid--;}
+  // At intersections, choose a turn occasionally; all turns remain on road surfaces.
+  const along=v.axis==='z'?v.z:v.x;
+  if(!v.offroad && Math.abs(along/STEP-Math.round(along/STEP))<.018 && v.lastJunction!==Math.round(along/STEP)){
+   v.lastJunction=Math.round(along/STEP);turnAtJunction(v);
+  }
+  let nx=v.x+Math.sin(v.a)*v.v,nz=v.z+Math.cos(v.a)*v.v;
+  // Buildings/trees are solid. An obstacle may cause a temporary grass detour only when necessary.
+  if(circleBlocked(nx,nz,1.35)){
+   v.v=0;
+   if(v.avoid<=0){v.offroad=true;v.avoid=90;}
+  }else{v.x=nx;v.z=nz;}
+  if(Math.abs(v.x)>116||Math.abs(v.z)>116){
+    v.x=Math.max(-116,Math.min(116,v.x));
+    v.z=Math.max(-116,Math.min(116,v.z));
+    v.dir*=-1;v.a+=Math.PI;v.avoid=0;v.offroad=false;v.v=Math.min(v.v,.025);
+  }
+  // Player contact can physically shove a vehicle away from its lane or onto grass.
+  const d=Math.hypot(car.x-v.x,car.z-v.z),min=3.05*(v.scale||1);
+  if(d<min){const nxv=(v.x-car.x)/(d||1),nzv=(v.z-car.z)/(d||1),push=(min-d)+.08;v.x+=nxv*push;v.z+=nzv*push;v.a=Math.atan2(nxv,nzv);v.v=Math.max(v.v,.075);v.offroad=!trafficOnRoad(v);v.avoid=80;car.v*=.82;}
+ }
+ // Parked vehicles can also be pushed; once moved, they join the road traffic system.
+ for(const v of traffic){
+  const d=Math.hypot(car.x-v.x,car.z-v.z),min=3.0*(v.scale||1);
+  if(d<min){const nxv=(v.x-car.x)/(d||1),nzv=(v.z-car.z)/(d||1),push=(min-d)+.05;v.x+=nxv*push;v.z+=nzv*push;v.parked=false;v.v=.035;v.a=Math.atan2(nxv,nzv);v.offroad=!trafficOnRoad(v);v.axis=Math.abs(nxv)>Math.abs(nzv)?'x':'z';const r=nearestRoad(v);v.roadIndex=r.index;v.dir=(v.axis==='z'?Math.cos(v.a):Math.sin(v.a))>=0?1:-1;v.lane=v.dir>0?-2.15:2.15;car.v*=.72;}
+ }
+}
+
+// Free-look camera: drag on the play area to orbit around the car.
+let cameraYaw=0, cameraPitch=0.22, dragging=false, lastX=0, lastY=0;
+canvas.addEventListener('pointerdown',e=>{
+ dragging=true;lastX=e.clientX;lastY=e.clientY;
+ try{canvas.setPointerCapture(e.pointerId)}catch(_){}
+});
+canvas.addEventListener('pointermove',e=>{
+ if(!dragging)return;
+ const dx=e.clientX-lastX,dy=e.clientY-lastY;
+ lastX=e.clientX;lastY=e.clientY;
+ cameraYaw-=dx*0.008;
+ cameraPitch=Math.max(-0.12,Math.min(0.85,cameraPitch+dy*0.006));
+});
+function stopCameraDrag(){dragging=false}
+canvas.addEventListener('pointerup',stopCameraDrag);
+canvas.addEventListener('pointercancel',stopCameraDrag);
+let keys={};function set(k,v){keys[k]=v}
+addEventListener('keydown',e=>{let k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();set(k,true)});
+addEventListener('keyup',e=>set(e.key.toLowerCase(),false));
+function bind(id,k){const b=document.getElementById(id);const on=e=>{e.preventDefault();set(k,true);if(b.setPointerCapture&&e.pointerId!==undefined){try{b.setPointerCapture(e.pointerId)}catch(_){}}};const off=e=>{if(e)e.preventDefault();set(k,false)};['pointerdown','touchstart'].forEach(ev=>b.addEventListener(ev,on,{passive:false}));['pointerup','pointercancel','touchend','touchcancel','lostpointercapture'].forEach(ev=>b.addEventListener(ev,off,{passive:false}));b.addEventListener('contextmenu',e=>e.preventDefault())}
+bind('gas','w');bind('reverse','s');bind('left','a');bind('right','d');bind('brake',' ');
+let beep=0;document.getElementById('horn').addEventListener('pointerdown',e=>{e.preventDefault();beep=20});
+function loop(){
+ let accel=keys.w||keys.arrowup,rev=keys.s||keys.arrowdown;
+ car.v+=(accel?.012:0)-(rev?.009:0);car.v*=keys[' ']?.84:.985;car.v=Math.max(-.12,Math.min(.28,car.v));
+ let steer=(keys.a||keys.arrowleft?-1:0)+(keys.d||keys.arrowright?1:0);
+ car.a-=steer*.035*(Math.abs(car.v)*5+.25)*(car.v<0?-1:1);
+ let nx=car.x+Math.sin(car.a)*car.v,nz=car.z+Math.cos(car.a)*car.v;
+ // keep car within the playable city area
+ if(Math.abs(nx)<116&&Math.abs(nz)<116){car.x=nx;car.z=nz}else car.v*=-.25;
+ resolvePlayerWorld();
+ updateTraffic();
+ updatePedestrians();
+ // orbit camera: swipe left/right to look around, up/down to change elevation
+ const camAngle=car.a+cameraYaw;
+ const distance=10.5;
+ const horizontal=Math.cos(cameraPitch)*distance;
+ const eye=[
+  car.x-Math.sin(camAngle)*horizontal,
+  1.8+Math.sin(cameraPitch)*distance+2.0,
+  car.z-Math.cos(camAngle)*horizontal
+ ];
+ const lookAt=[car.x,1.1,car.z];
+ let view=makeMatrix(eye,lookAt,[0,1,0]),proj=perspective(1.05,canvas.width/canvas.height,.1,300);
+ gl.clearColor(.52,.77,.88,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ gl.bindBuffer(gl.ARRAY_BUFFER,base);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(lc,3,gl.FLOAT,false,24,12);
+ gl.uniformMatrix4fv(uv,false,new Float32Array(mul(proj,view)));gl.drawArrays(gl.TRIANGLES,0,count);
+ drawCar();
+ for(const v of traffic)drawTrafficVehicle(v);
+  drawPedestrians();
+ document.getElementById('stats').textContent='Скорость: '+Math.round(Math.abs(car.v)*260)+' км/ч';
+ document.getElementById('trafficStats').textContent='Машин вокруг: '+traffic.length+' · Пешеходов: '+pedestrians.length;
+ requestAnimationFrame(loop);
+}
+loop();
+document.addEventListener('contextmenu',e=>e.preventDefault());
+})();
+</script></body></html>
